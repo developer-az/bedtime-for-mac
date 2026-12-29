@@ -1,6 +1,7 @@
 /Bedtime.app/
 /.build/
 /build/
+/dist/
 *.dSYM/
 _CodeSignature/
 .DS_Store
