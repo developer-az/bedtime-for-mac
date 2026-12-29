@@ -20,10 +20,14 @@ To install from a `Bedtime-<version>.dmg`, open the image, drag **Bedtime** onto
 the icon in the Dock after quitting, Control-click it and choose **Options →
 Keep in Dock**.
 
-There is no public release download yet. The local DMG is ad-hoc signed and
-unnotarized. Gatekeeper may block copies downloaded from elsewhere; ad-hoc
-signing does not give macOS a trusted publisher identity. Build from the source
-on your Mac if you want to try Bedtime now.
+There is no public release download yet. The DMG is ad-hoc signed and
+unnotarized. Gatekeeper may block the first launch of a downloaded copy marked
+as quarantined; a build you make locally does not need this step.
+
+If macOS can’t verify the downloaded app and you trust the copy, first try
+opening Bedtime from Applications. After the alert, go to **System Settings →
+Privacy & Security**, scroll down, and click **Open Anyway** for Bedtime. Confirm
+with **Open** when prompted. See [Apple’s first-launch instructions](https://support.apple.com/en-us/102445#openanyway).
 
 ## Build and run
 
