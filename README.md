@@ -1,7 +1,19 @@
 # Bedtime
 
-Bedtime is a macOS menu-bar sleep timer. To build and launch it from a fresh
-checkout, you'll need macOS 14 or later and Apple Command Line Tools with Swift 6.
+Bedtime is a macOS menu-bar sleep timer. It keeps your Mac awake for the time
+you set, lets the display sleep, then asks macOS to put the Mac to sleep.
+
+## Screenshots
+
+| Choose a duration · Light | Review or cancel a timer · Dark |
+| :---: | :---: |
+| [<img src="docs/screenshots/bedtime-idle-light.png" width="364" alt="Idle Bedtime popover with 30-minute, 1-hour, 2-hour, and 4-hour presets and a Custom button.">](docs/screenshots/bedtime-idle-light.png) | [<img src="docs/screenshots/bedtime-active-dark.png" width="364" alt="Active Bedtime popover showing sleep scheduled for 11:30 PM, about 30 minutes remaining, and a Cancel Timer button.">](docs/screenshots/bedtime-active-dark.png) |
+
+Rendered offscreen from Bedtime’s native popover. The scheduled time is an example.
+
+## Build and run
+
+You'll need macOS 14 or later and Apple Command Line Tools with Swift 6.
 
 ```sh
 git clone https://github.com/developer-az/bedtime-for-mac.git
@@ -31,3 +43,7 @@ Run the safe self-check with `./Bedtime.app/Contents/MacOS/Bedtime --self-check`
 It creates and releases a real idle sleep assertion for less than a second
 under normal conditions and substitutes a fake sleep request. It does not
 exercise physical sleep, display sleep, or lock.
+
+## License
+
+Bedtime is available under the [MIT License](LICENSE).
