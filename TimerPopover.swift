@@ -42,7 +42,7 @@ struct TimerPopover: View {
     let powerError: String?
     let start: (Int) -> Void
     let cancel: () -> Void
-    let quit: () -> Void
+    let quit: (() -> Void)?
     let resize: (CGSize) -> Void
 
     @ObservedObject var form: DurationForm
@@ -64,7 +64,7 @@ struct TimerPopover: View {
                         Text("About \(schedule.remaining) remaining")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                            .help("Updates when you open the popover.")
+                            .help(quit == nil ? "Updates when you return to this window." : "Updates when you open the popover.")
                     } else {
                         Text(schedule.remaining)
                             .font(.subheadline)
@@ -141,16 +141,17 @@ struct TimerPopover: View {
                         .accessibilityHint("Show the custom duration field.")
                 }
             }
-            Divider()
-            HStack {
-                Spacer()
-                Button("Quit Bedtime", action: quit)
-                    .controlSize(.small)
-                    .keyboardShortcut("q")
+            if let quit {
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("Quit Bedtime", action: quit)
+                        .controlSize(.small)
+                }
             }
         }
-        .padding(16)
-        .frame(width: 340)
+        .padding(quit == nil ? 20 : 16)
+        .frame(width: quit == nil ? 380 : 340)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGSize.self, of: { $0.size }, action: resize)
         .onChange(of: powerError) {

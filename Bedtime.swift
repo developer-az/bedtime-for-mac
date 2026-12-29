@@ -143,14 +143,18 @@ final class Session: NSObject {
 }
 
 @MainActor
-private final class MenuBar: NSObject, NSApplicationDelegate {
+final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let session = Session()
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
-    private let form = DurationForm()
-    private var host: NSHostingController<TimerPopover>?
+    private let popoverForm = DurationForm()
+    private let windowForm = DurationForm()
+    private var popoverHost: NSHostingController<TimerPopover>?
+    private var windowHost: NSHostingController<TimerPopover>?
+    private var mainWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installMainMenu()
         popover.behavior = .transient
         status.button?.title = "Bedtime"
         status.button?.imagePosition = .imageLeading
@@ -158,10 +162,43 @@ private final class MenuBar: NSObject, NSApplicationDelegate {
         status.button?.action = #selector(togglePopover)
         session.onChange = { [weak self] in self?.updatePresentation() }
         updatePresentation()
+        showMainWindow()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return false
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        windowHost?.rootView = timerView(inPopover: false)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         session.cancel()
+    }
+
+    @objc private func showMainWindow() {
+        if popover.isShown { popover.performClose(nil) }
+        if mainWindow == nil {
+            let host = NSHostingController(rootView: timerView(inPopover: false))
+            let window = NSWindow(contentViewController: host)
+            window.title = "Bedtime"
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.setContentSize(host.view.fittingSize)
+            window.center()
+            windowHost = host
+            mainWindow = window
+        }
+        guard let window = mainWindow else { return }
+        if !window.isVisible { windowForm.reset() }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
     }
 
     @objc private func togglePopover() {
@@ -170,33 +207,77 @@ private final class MenuBar: NSObject, NSApplicationDelegate {
             return
         }
         guard let button = status.button else { return }
-        form.reset()
-        if host == nil {
-            let controller = NSHostingController(rootView: popoverView())
-            host = controller
+        popoverForm.reset()
+        if popoverHost == nil {
+            let controller = NSHostingController(rootView: timerView(inPopover: true))
+            popoverHost = controller
             popover.contentViewController = controller
         } else {
-            host?.rootView = popoverView()
+            popoverHost?.rootView = timerView(inPopover: true)
         }
-        if let host { popover.contentSize = host.view.fittingSize }
+        if let popoverHost { popover.contentSize = popoverHost.view.fittingSize }
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        host?.view.window?.makeKey()
+        popoverHost?.view.window?.makeKey()
     }
 
-    private func popoverView() -> TimerPopover {
+    private func timerView(inPopover: Bool) -> TimerPopover {
         TimerPopover(
             schedule: session.deadline.map { SleepSchedule(deadline: $0) },
             powerError: session.error,
             start: { [weak self] minutes in self?.session.start(for: .seconds(minutes * 60)) },
             cancel: { [weak self] in self?.session.cancel() },
-            quit: { NSApp.terminate(nil) },
-            resize: { [weak self] size in
-                guard let self, self.popover.isShown, self.popover.contentSize != size else { return }
-                self.popover.contentSize = size
-            },
-            form: form
+            quit: inPopover ? { NSApp.terminate(nil) } : nil,
+            resize: { [weak self] in self?.resize($0, inPopover: inPopover) },
+            form: inPopover ? popoverForm : windowForm
         )
+    }
+
+    private func resize(_ size: NSSize, inPopover: Bool) {
+        if inPopover {
+            if popover.isShown, popover.contentSize != size { popover.contentSize = size }
+        } else if let window = mainWindow, window.contentRect(forFrameRect: window.frame).size != size {
+            var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
+            frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+            window.setFrame(frame, display: window.isVisible)
+        }
+    }
+
+    private func installMainMenu() {
+        func item(_ title: String, _ action: Selector, _ key: String = "") -> NSMenuItem {
+            NSMenuItem(title: title, action: action, keyEquivalent: key)
+        }
+        let menu = NSMenu()
+        func addMenu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
+            let entry = NSMenuItem()
+            let submenu = NSMenu(title: title)
+            items.forEach(submenu.addItem)
+            entry.submenu = submenu
+            menu.addItem(entry)
+            return submenu
+        }
+        let hideOthers = item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        _ = addMenu("Bedtime", [
+            item("About Bedtime", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), .separator(),
+            item("Hide Bedtime", #selector(NSApplication.hide(_:)), "h"), hideOthers,
+            item("Show All", #selector(NSApplication.unhideAllApplications(_:))), .separator(),
+            item("Quit Bedtime", #selector(NSApplication.terminate(_:)), "q")
+        ])
+        _ = addMenu("Edit", [
+            item("Undo", NSSelectorFromString("undo:"), "z"),
+            item("Redo", NSSelectorFromString("redo:"), "Z"), .separator(),
+            item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"),
+            item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a")
+        ])
+        let show = item("Show Bedtime", #selector(showMainWindow), "1")
+        show.target = self
+        NSApp.windowsMenu = addMenu("Window", [
+            item("Close", #selector(NSWindow.performClose(_:)), "w"),
+            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), .separator(),
+            show, item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)))
+        ])
+        NSApp.mainMenu = menu
     }
 
     private func updatePresentation() {
@@ -217,7 +298,8 @@ private final class MenuBar: NSObject, NSApplicationDelegate {
         status.button?.image = image
         status.button?.toolTip = label
         status.button?.setAccessibilityLabel(label)
-        if popover.isShown { host?.rootView = popoverView() }
+        if popover.isShown { popoverHost?.rootView = timerView(inPopover: true) }
+        windowHost?.rootView = timerView(inPopover: false)
     }
 }
 
@@ -230,8 +312,8 @@ struct Bedtime {
             return
         }
         let app = NSApplication.shared
-        let menuBar = MenuBar()
-        app.delegate = menuBar
-        withExtendedLifetime(menuBar) { app.run() }
+        let controller = BedtimeController()
+        app.delegate = controller
+        withExtendedLifetime(controller) { app.run() }
     }
 }
