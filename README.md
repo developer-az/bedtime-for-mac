@@ -63,7 +63,8 @@ While a timer runs:
 At zero, Bedtime asks macOS for normal system sleep. When macOS confirms that
 sleep is starting, Bedtime keeps a small receipt, such as **Last sleep: Today at
 2:01 AM**, and shows it the next time no timer is set. It keeps only the latest
-one, on your Mac. Sleep you start yourself doesn’t leave a receipt.
+one, on your Mac. Sleep you start yourself doesn’t leave a receipt, unless it
+begins within 15 seconds of Bedtime’s own request.
 
 If macOS refuses the request, or accepts it but doesn’t start sleeping within 15
 seconds, Bedtime marks its menu-bar item with a warning. The details stay in the

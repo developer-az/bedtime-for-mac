@@ -149,7 +149,7 @@ struct TimerPopover: View {
                             .onChange(of: form.text) { form.invalid = false }
                             .onSubmit(startCustom)
                             .accessibilityLabel("Custom duration in minutes")
-                            .accessibilityHint("Enter a whole number from 1 to 1,440.")
+                            .accessibilityHint("Enter a whole number from 1 to 1440.")
                         Text("min")
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
@@ -158,7 +158,7 @@ struct TimerPopover: View {
                     }
                     .onExitCommand(perform: form.reset)
                     if form.invalid {
-                        Label("Enter a whole number from 1 to 1,440 minutes.", systemImage: "exclamationmark.circle")
+                        Label("Enter a whole number from 1 to 1440 minutes.", systemImage: "exclamationmark.circle")
                             .font(.caption)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -168,7 +168,7 @@ struct TimerPopover: View {
                 }
             }
             if schedule == nil, powerError == nil, let lastSleep {
-                SleepReceipt(date: lastSleep)
+                SleepReceipt(time: clockTime(lastSleep))
             }
             if let quit {
                 Divider()
@@ -190,7 +190,7 @@ struct TimerPopover: View {
         guard let minutes = customMinutes(form.text) else {
             form.invalid = true
             editingDuration = true
-            AccessibilityNotification.Announcement("Enter a whole number from 1 to 1,440 minutes.").post()
+            AccessibilityNotification.Announcement("Enter a whole number from 1 to 1440 minutes.").post()
             return
         }
         editingDuration = false

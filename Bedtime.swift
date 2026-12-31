@@ -68,6 +68,8 @@ private func onMainRunLoop(_ work: @escaping @MainActor @Sendable () -> Void) {
 @MainActor
 final class Session: NSObject {
     private static let receiptKey = "lastSleep"
+    private static let unconfirmedError =
+        "macOS accepted the sleep request but didn’t start sleeping. Your Mac may still be awake."
     private let requestSleep: () -> String?
     private let checkConnection: () -> String?
     private let assertionIsHeld: (IOPMAssertionID) -> Bool
@@ -175,7 +177,7 @@ final class Session: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + confirmationWindow / .seconds(1)) { [weak self] in
             guard let self, self.unconfirmedRequest == request else { return }
             self.unconfirmedRequest = nil
-            self.report("macOS accepted the sleep request but didn’t start sleeping. Your Mac may still be awake.")
+            self.report(Self.unconfirmedError)
         }
     }
 
@@ -209,6 +211,7 @@ final class Session: NSObject {
            ContinuousClock.now - request < confirmationWindow {
             defaults.set(Date.now, forKey: Self.receiptKey)
         }
+        if error == Self.unconfirmedError { error = nil }
         cancel()
     }
 
@@ -223,7 +226,8 @@ final class Session: NSObject {
     private func releaseAssertion() -> Bool {
         guard assertion != kIOPMNullAssertionID else { return true }
         let result = IOPMAssertionRelease(assertion)
-        guard result == kIOReturnSuccess || result == kIOReturnNotFound else {
+        // macOS returns kIOReturnBadArgument for an assertion it has already dropped.
+        guard [kIOReturnSuccess, kIOReturnNotFound, kIOReturnBadArgument].contains(result) else {
             report("Couldn’t release the idle sleep assertion (\(hex(result))).")
             return false
         }

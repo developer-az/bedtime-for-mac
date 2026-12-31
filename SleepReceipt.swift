@@ -58,7 +58,8 @@ private struct Ticket: Shape {
 
 /// Proof of the latest sleep that Bedtime requested and macOS confirmed.
 struct SleepReceipt: View {
-    let date: Date
+    /// Already formatted, so SwiftUI redraws when “Today” becomes “Yesterday”.
+    let time: String
     @Environment(\.colorSchemeContrast) private var contrast
 
     private let stub: CGFloat = 48
@@ -76,7 +77,7 @@ struct SleepReceipt: View {
                 Text("Last sleep")
                     .font(.caption)
                     .foregroundStyle(strong ? cream : mint)
-                Text(clockTime(date))
+                Text(time)
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(cream)
             }
@@ -98,6 +99,6 @@ struct SleepReceipt: View {
         .help("Bedtime asked for this sleep and macOS confirmed it")
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isStaticText)
-        .accessibilityLabel("Last sleep requested by Bedtime: \(clockTime(date))")
+        .accessibilityLabel("Last sleep requested by Bedtime: \(time)")
     }
 }

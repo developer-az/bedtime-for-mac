@@ -123,6 +123,17 @@ private func checkArmingFailures(_ defaults: UserDefaults) {
     session.start(for: .milliseconds(20))
     expectNothingArmed()
     spin(0.06)
+
+    let dropped = Session(requestSleep: { preconditionFailure("Failed arming requested sleep") }, defaults: defaults)
+    dropped.start(for: .seconds(60))
+    precondition(IOPMAssertionRelease(IOPMAssertionID(assertions()[0]["AssertionId"] as! Int)) == kIOReturnSuccess)
+    dropped.extend()
+    precondition(dropped.deadline == nil && dropped.error?.hasPrefix("No timer is set.") == true)
+    precondition(assertionTypes().isEmpty)
+    dropped.start(for: .seconds(60))
+    precondition(dropped.error == nil && dropped.deadline != nil && assertionTypes().count == 1)
+    dropped.cancel()
+    precondition(dropped.error == nil && assertionTypes().isEmpty)
     print("PASS: a failed arming check reports its reason and leaves no timer or assertion")
 }
 
@@ -188,6 +199,7 @@ private func checkReceipt(_ defaults: UserDefaults, suite: String) {
     precondition(session.error != nil, "Unconfirmed request wasn’t reported")
     postWillSleep()
     precondition(session.lastSleep == nil, "Stale request matched a later sleep")
+    precondition(session.error == nil, "Late sleep left the didn’t-start-sleeping error")
 
     expire()
     session.start(for: .seconds(60))
