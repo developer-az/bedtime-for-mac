@@ -1,27 +1,40 @@
 import SwiftUI
 
+/// Bedtime is English-only, so dates and units are too. Region and 12/24-hour preferences still apply.
+func englishLocale(_ base: Locale = .current) -> Locale {
+    var components = Locale.Components(locale: base)
+    components.languageComponents.languageCode = .english
+    components.languageComponents.script = nil
+    return Locale(components: components)
+}
+
+func clockTime(_ date: Date, locale: Locale = englishLocale()) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = locale
+    formatter.dateStyle = .medium
+    formatter.timeStyle = .short
+    formatter.doesRelativeDateFormatting = true
+    return formatter.string(from: date)
+}
+
+func shortDuration(_ minutes: Int, locale: Locale = englishLocale()) -> String {
+    Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated).locale(locale))
+}
+
+func quitTitle(armed: Bool) -> String { armed ? "Quit and Cancel Timer" : "Quit Bedtime" }
+
 struct SleepSchedule {
     let date: Date
     let minutes: Int
 
-    init(deadline: DispatchTime, now: DispatchTime = .now(), date: Date = .now) {
-        let nanos = max(deadline.uptimeNanoseconds, now.uptimeNanoseconds) - now.uptimeNanoseconds
-        self.date = date.addingTimeInterval(Double(nanos) / 1_000_000_000)
+    init(deadline: DispatchTime, date: Date, now: DispatchTime = .now()) {
+        self.date = date
         minutes = (remainingSeconds(until: deadline, now: now) + 59) / 60
     }
 
-    var localTime: String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        formatter.doesRelativeDateFormatting = true
-        return formatter.string(from: date)
-    }
-
-    var remaining: String {
-        guard minutes > 0 else { return "Timer ending…" }
-        return Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
-    }
+    var localTime: String { clockTime(date) }
+    var canExtend: Bool { minutes + extensionMinutes <= maximumMinutes }
+    var remaining: String { minutes > 0 ? "About \(shortDuration(minutes)) remaining" : "Timer ending…" }
 }
 
 @MainActor
@@ -40,16 +53,16 @@ final class DurationForm: ObservableObject {
 struct TimerPopover: View {
     let schedule: SleepSchedule?
     let powerError: String?
+    let lastSleep: Date?
     let start: (Int) -> Void
+    let extend: () -> Void
     let cancel: () -> Void
+    let dismissError: () -> Void
     let quit: (() -> Void)?
     let resize: (CGSize) -> Void
 
     @ObservedObject var form: DurationForm
     @FocusState private var editingDuration: Bool
-
-    private let presets = [30, 60, 120, 240]
-    private let units: Set<Duration.UnitsFormatStyle.Unit> = [.hours, .minutes]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -60,18 +73,23 @@ struct TimerPopover: View {
                 if let schedule {
                     Text(schedule.localTime)
                         .font(.title2.weight(.semibold))
-                    if schedule.minutes > 0 {
-                        Text("About \(schedule.remaining) remaining")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .help(quit == nil ? "Updates when you return to this window." : "Updates when you open the popover.")
-                    } else {
-                        Text(schedule.remaining)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                    Text(schedule.remaining)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Button("Cancel Timer", action: cancel)
+                        Button("+\(extensionMinutes) min", action: extend)
+                            .disabled(!schedule.canExtend)
+                            .help(schedule.canExtend
+                                ? "Sleep \(extensionMinutes) minutes later" : "Timers can run for up to 24 hours")
+                            .accessibilityLabel("Extend timer by \(extensionMinutes) minutes")
+                            .accessibilityHint(schedule.canExtend ? "" : "Timers can run for up to 24 hours.")
                     }
-                    Button("Cancel Timer", action: cancel)
-                        .padding(.top, 4)
+                    .padding(.vertical, 4)
+                    Text("Keeps running if you close the window, lock the Mac, or turn off the display. Closing the lid ends it.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("Keep your Mac awake until the timer ends, then put it to sleep. Your display can still sleep.")
                         .foregroundStyle(.secondary)
@@ -85,12 +103,21 @@ struct TimerPopover: View {
                         Text(powerError)
                     }
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .overlay(alignment: .topTrailing) {
+                        Button("Dismiss", action: dismissError)
+                            .controlSize(.small)
+                            .offset(y: -2)
+                            .accessibilityLabel("Dismiss error")
+                            .accessibilitySortPriority(-1)
+                    }
+                    .accessibilityElement(children: .contain)
                 } icon: {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                         .accessibilityHidden(true)
                 }
-                .accessibilityElement(children: .combine)
             }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
@@ -98,17 +125,16 @@ struct TimerPopover: View {
                     .font(.subheadline.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 HStack(spacing: 8) {
-                    ForEach(presets, id: \.self) { minutes in
-                        let duration = Duration.seconds(minutes * 60)
+                    ForEach(presetMinutes, id: \.self) { minutes in
                         Button {
                             form.reset()
                             start(minutes)
                         } label: {
-                            Text(duration.formatted(.units(allowed: units, width: .abbreviated)))
+                            Text(shortDuration(minutes))
                                 .frame(maxWidth: .infinity)
                         }
                         .accessibilityLabel(
-                            Text("Sleep in \(duration.formatted(.units(allowed: units, width: .wide)))")
+                            Text("Sleep in \(Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide).locale(englishLocale())))")
                         )
                     }
                 }
@@ -123,7 +149,7 @@ struct TimerPopover: View {
                             .onChange(of: form.text) { form.invalid = false }
                             .onSubmit(startCustom)
                             .accessibilityLabel("Custom duration in minutes")
-                            .accessibilityHint("Enter a whole number from 1 to 1,440.")
+                            .accessibilityHint("Enter a whole number from 1 to 1440.")
                         Text("min")
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
@@ -132,7 +158,7 @@ struct TimerPopover: View {
                     }
                     .onExitCommand(perform: form.reset)
                     if form.invalid {
-                        Label("Enter a whole number from 1 to 1,440 minutes.", systemImage: "exclamationmark.circle")
+                        Label("Enter a whole number from 1 to 1440 minutes.", systemImage: "exclamationmark.circle")
                             .font(.caption)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -141,31 +167,30 @@ struct TimerPopover: View {
                         .accessibilityHint("Show the custom duration field.")
                 }
             }
+            if schedule == nil, powerError == nil, let lastSleep {
+                SleepReceipt(time: clockTime(lastSleep))
+            }
             if let quit {
                 Divider()
                 HStack {
                     Spacer()
-                    Button("Quit Bedtime", action: quit)
+                    Button(quitTitle(armed: schedule != nil), action: quit)
                         .controlSize(.small)
                 }
             }
         }
+        .environment(\.locale, englishLocale())
         .padding(quit == nil ? 20 : 16)
         .frame(width: quit == nil ? 380 : 340)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGSize.self, of: { $0.size }, action: resize)
-        .onChange(of: powerError) {
-            if let powerError {
-                AccessibilityNotification.Announcement("Timer error. \(powerError)").post()
-            }
-        }
     }
 
     private func startCustom() {
         guard let minutes = customMinutes(form.text) else {
             form.invalid = true
             editingDuration = true
-            AccessibilityNotification.Announcement("Enter a whole number from 1 to 1,440 minutes.").post()
+            AccessibilityNotification.Announcement("Enter a whole number from 1 to 1440 minutes.").post()
             return
         }
         editingDuration = false
