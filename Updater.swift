@@ -397,10 +397,9 @@ final class Updater {
         let files = FileManager.default
         var home = bundle
         if files.fileExists(atPath: bundle.path) {
-            // Out of the temporary folder, which macOS cleans.
+            // Out of the temporary folder, which macOS cleans. A copy rescued earlier stays; this move then fails.
             home = rescue.appendingPathComponent("Bedtime.app")
             try? files.createDirectory(at: rescue, withIntermediateDirectories: true)
-            try? files.removeItem(at: home)
         }
         do {
             try files.moveItem(at: app, to: home)

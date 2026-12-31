@@ -94,7 +94,8 @@ still works. If Bedtime can’t replace its own copy, such as when it runs from 
 disk image, it shows a **Download…** link instead.
 
 If a new version doesn’t start, Bedtime puts the previous one back. If even that
-fails, it keeps the previous one in `~/Library/Application Support/Bedtime`.
+fails, it keeps the previous one in `~/Library/Application Support/Bedtime`,
+unless an earlier one is already there.
 
 ## Package a DMG
 

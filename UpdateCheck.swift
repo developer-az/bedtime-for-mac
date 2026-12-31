@@ -153,19 +153,24 @@ func checkUpdates(_ defaults: UserDefaults) {
     movedAway.stage(appCopy(), packed)
     spin(0.3)
     precondition(version(stranded) == "8.0.0" && movedAway.status == .manual("9.0.0"), "Lost the previous version")
-    stranded = appCopy(["CFBundleShortVersionString": "8.0.0"])
-    let parent = stranded.deletingLastPathComponent().path
-    let locked = updater(stranded) { _ in
-        try! files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: parent)
-        return nil
-    }
-    locked.canRestart = { true }
-    locked.stage(appCopy(), packed)
-    spin(0.3)
-    try! files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent)
     let rescued = root.appendingPathComponent("rescue/Bedtime.app")
-    precondition(version(stranded) == "9.0.0" && locked.status == .manual("9.0.0"))
-    precondition((try? checkApp(rescued, describe(Data([1]), version: "8.0.0"))) != nil, "Lost the previous version")
+    // The second time, the installed copy is itself an update that didn’t start, so the first rescue must stay.
+    for previous in ["8.0.0", "8.5.0"] {
+        stranded = appCopy(["CFBundleShortVersionString": previous])
+        let parent = stranded.deletingLastPathComponent().path
+        let locked = updater(stranded) { _ in
+            try! files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: parent)
+            return nil
+        }
+        locked.canRestart = { true }
+        staged = appCopy()
+        locked.stage(staged, packed)
+        spin(0.3)
+        try! files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent)
+        precondition(version(stranded) == "9.0.0" && locked.status == .manual("9.0.0"))
+        precondition((try? checkApp(rescued, describe(Data([1]), version: "8.0.0"))) != nil, "Lost the previous version")
+    }
+    precondition(version(staged) == "8.5.0", "Deleted a version that couldn’t be moved")
     precondition(failedVersion() == "9.0.0")
     defaults.removeObject(forKey: "failedUpdate")
     print("PASS: when rolling back fails too, the previous version is put back or kept outside the temporary folder")
