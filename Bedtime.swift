@@ -57,7 +57,7 @@ private func hex(_ result: IOReturn) -> String {
     String(format: "0x%08x", UInt32(bitPattern: result))
 }
 
-private func onMainRunLoop(_ work: @escaping @MainActor @Sendable () -> Void) {
+func onMainRunLoop(_ work: @escaping @MainActor @Sendable () -> Void) {
     let runLoop = CFRunLoopGetMain()
     CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) {
         MainActor.assumeIsolated { work() }
@@ -88,6 +88,9 @@ final class Session: NSObject {
         guard let deadline, let sleepDate else { return nil }
         return SleepSchedule(deadline: deadline, date: sleepDate)
     }
+
+    /// No timer, unanswered sleep request, or error.
+    var isIdle: Bool { deadline == nil && unconfirmedRequest == nil && error == nil }
 
     /// When macOS last confirmed a sleep that Bedtime requested.
     var lastSleep: Date? { defaults.object(forKey: Self.receiptKey) as? Date }
@@ -243,8 +246,9 @@ final class Session: NSObject {
 }
 
 @MainActor
-final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private let session: Session
+    private let updater: Updater
     private lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private let popoverForm = DurationForm()
@@ -257,9 +261,11 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var announcedError: String?
     private(set) var minuteTimer: Timer?
 
-    init(session: Session = Session()) {
+    init(session: Session = Session(), updater: Updater = Updater()) {
         self.session = session
+        self.updater = updater
         super.init()
+        updater.canRestart = { [weak self] in self?.isQuiet == true }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -269,7 +275,11 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
         status.button?.imagePosition = .imageLeading
         status.button?.target = self
         status.button?.action = #selector(togglePopover)
-        session.onChange = { [weak self] in self?.updatePresentation() }
+        session.onChange = { [weak self] in
+            self?.updatePresentation()
+            self?.updater.restartWhenIdle()
+        }
+        updater.onChange = { [weak self] in self?.refreshViews() }
         updatePresentation()
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(visibilityChanged),
@@ -281,7 +291,7 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(self, selector: #selector(displaysDidSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
         workspace.addObserver(self, selector: #selector(displaysDidWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
-        showMainWindow()
+        if CommandLine.arguments.contains(relaunchArgument) { updater.checkIfDue() } else { showMainWindow() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -359,10 +369,29 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
     @objc private func displaysDidWake() {
         displaysAsleep = false
         visibilityChanged()
+        updater.checkIfDue()
+    }
+
+    /// No timer, request, or error, and nothing of Bedtime’s open, hidden, or in the Dock. A custom
+    /// duration can only be typed in an open window or popover. Waking the display tries again.
+    var isQuiet: Bool {
+        session.isIdle && !displaysAsleep && !NSApp.isHidden && !popover.isShown && !NSApp.windows.contains {
+            $0.styleMask.contains(.titled) && ($0.isVisible || $0.isMiniaturized)
+        }
+    }
+
+    @objc private func checkForUpdates() { updater.checkNow() }
+
+    @objc private func toggleAutomaticUpdates() { updater.isAutomatic.toggle() }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleAutomaticUpdates) { item.state = updater.isAutomatic ? .on : .off }
+        return true
     }
 
     @objc private func visibilityChanged() {
         if isOnScreen { refreshViews() } else { stopMinuteTimer() }
+        updater.restartWhenIdle()
     }
 
     @objc private nonisolated func clockChanged() {
@@ -394,10 +423,13 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        let wasIdle = session.isIdle
         session.cancel()
+        updater.installOnQuit(allowed: wasIdle)
     }
 
     @objc private func showMainWindow() {
+        updater.checkIfDue()
         if popover.isShown { popover.performClose(nil) }
         if mainWindow == nil {
             let host = NSHostingController(rootView: timerView(inPopover: false))
@@ -425,6 +457,7 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
             return
         }
         guard let button = status.button else { return }
+        updater.checkIfDue()
         popoverForm.reset()
         if popoverHost == nil {
             let controller = NSHostingController(rootView: timerView(inPopover: true))
@@ -447,6 +480,8 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
             start: { [weak self] in self?.startTimer(minutes: $0) },
             extend: { [weak self] in self?.extendTimer() },
             cancel: { [weak self] in self?.cancelTimer() },
+            update: updater.status,
+            openReleasesPage: { [weak self] in self?.updater.openReleasesPage() },
             dismissError: { [weak self] in self?.session.dismissError() },
             quit: inPopover ? { NSApp.terminate(nil) } : nil,
             resize: { [weak self] in self?.resize($0, inPopover: inPopover) },
@@ -479,8 +514,12 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         let hideOthers = item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
+        let check = item("Check for Updates…", #selector(checkForUpdates))
+        let automatic = item("Update Automatically", #selector(toggleAutomaticUpdates))
+        check.target = self
+        automatic.target = self
         _ = addMenu("Bedtime", [
-            item("About Bedtime", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), .separator(),
+            item("About Bedtime", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), check, automatic, .separator(),
             item("Hide Bedtime", #selector(NSApplication.hide(_:)), "h"), hideOthers,
             item("Show All", #selector(NSApplication.unhideAllApplications(_:))), .separator(),
             quitItem

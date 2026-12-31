@@ -90,6 +90,7 @@ func runSelfChecks() {
     checkExtend(defaults)
     checkReceipt(defaults, suite: suite)
     checkDockMenu(defaults)
+    checkUpdates(defaults)
 
     let connection = IOPMFindPowerManagement(mach_port_t(MACH_PORT_NULL))
     precondition(connection != mach_port_t(MACH_PORT_NULL), "Could not open IOKit power-management connection")
@@ -252,7 +253,7 @@ private func postWillSleep() {
 }
 
 @MainActor
-private func spin(_ seconds: TimeInterval) {
+func spin(_ seconds: TimeInterval) {
     RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
 }
 

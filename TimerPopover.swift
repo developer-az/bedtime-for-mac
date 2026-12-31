@@ -57,6 +57,8 @@ struct TimerPopover: View {
     let start: (Int) -> Void
     let extend: () -> Void
     let cancel: () -> Void
+    let update: Updater.Status
+    let openReleasesPage: () -> Void
     let dismissError: () -> Void
     let quit: (() -> Void)?
     let resize: (CGSize) -> Void
@@ -169,6 +171,26 @@ struct TimerPopover: View {
             }
             if schedule == nil, powerError == nil, let lastSleep {
                 SleepReceipt(time: clockTime(lastSleep))
+            }
+            if schedule == nil, powerError == nil {
+                switch update {
+                case .none:
+                    EmptyView()
+                case .ready(let version):
+                    Text("Bedtime \(version) installs when no timer or window is open.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                case .manual(let version):
+                    HStack(spacing: 4) {
+                        Text("Bedtime \(version) is available.")
+                            .foregroundStyle(.secondary)
+                        Button("Download…", action: openReleasesPage)
+                            .buttonStyle(.link)
+                    }
+                    .font(.caption)
+                    .help("Bedtime can’t replace this copy itself")
+                }
             }
             if let quit {
                 Divider()

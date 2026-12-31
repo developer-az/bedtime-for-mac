@@ -13,7 +13,7 @@ mkdir -p "$contents/MacOS" "$contents/Resources"
 plutil -lint Info.plist
 for arch in arm64 x86_64; do
     xcrun swiftc -swift-version 6 -warnings-as-errors -O -target "$arch-apple-macosx14.0" \
-        Bedtime.swift TimerPopover.swift SleepReceipt.swift SelfCheck.swift -o "$work/Bedtime-$arch"
+        Bedtime.swift TimerPopover.swift SleepReceipt.swift Updater.swift SelfCheck.swift UpdateCheck.swift -o "$work/Bedtime-$arch"
 done
 xcrun lipo -create "$work/Bedtime-arm64" "$work/Bedtime-x86_64" -output "$contents/MacOS/Bedtime"
 architectures="$(xcrun lipo -archs "$contents/MacOS/Bedtime")"
