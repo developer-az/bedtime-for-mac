@@ -97,6 +97,7 @@ struct SleepReceipt: View {
         }
         .help("Bedtime asked for this sleep and macOS confirmed it")
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel("Last sleep requested by Bedtime: \(clockTime(date))")
     }
 }

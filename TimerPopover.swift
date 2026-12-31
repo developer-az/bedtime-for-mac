@@ -1,15 +1,24 @@
 import SwiftUI
 
-func clockTime(_ date: Date) -> String {
+/// Bedtime is English-only, so dates and units are too. Region and 12/24-hour preferences still apply.
+func englishLocale(_ base: Locale = .current) -> Locale {
+    var components = Locale.Components(locale: base)
+    components.languageComponents.languageCode = .english
+    components.languageComponents.script = nil
+    return Locale(components: components)
+}
+
+func clockTime(_ date: Date, locale: Locale = englishLocale()) -> String {
     let formatter = DateFormatter()
+    formatter.locale = locale
     formatter.dateStyle = .medium
     formatter.timeStyle = .short
     formatter.doesRelativeDateFormatting = true
     return formatter.string(from: date)
 }
 
-func shortDuration(_ minutes: Int) -> String {
-    Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+func shortDuration(_ minutes: Int, locale: Locale = englishLocale()) -> String {
+    Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated).locale(locale))
 }
 
 func quitTitle(armed: Bool) -> String { armed ? "Quit and Cancel Timer" : "Quit Bedtime" }
@@ -90,16 +99,20 @@ struct TimerPopover: View {
             if let powerError {
                 Label {
                     VStack(alignment: .leading, spacing: 3) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Timer error").fontWeight(.semibold)
-                            Text(powerError)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityElement(children: .combine)
-                        Button("Dismiss", action: dismissError)
-                            .padding(.top, 4)
-                            .accessibilityLabel("Dismiss error")
+                        Text("Timer error").fontWeight(.semibold)
+                        Text(powerError)
                     }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .overlay(alignment: .topTrailing) {
+                        Button("Dismiss", action: dismissError)
+                            .controlSize(.small)
+                            .offset(y: -2)
+                            .accessibilityLabel("Dismiss error")
+                            .accessibilitySortPriority(-1)
+                    }
+                    .accessibilityElement(children: .contain)
                 } icon: {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
@@ -121,7 +134,7 @@ struct TimerPopover: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .accessibilityLabel(
-                            Text("Sleep in \(Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide)))")
+                            Text("Sleep in \(Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .wide).locale(englishLocale())))")
                         )
                     }
                 }
@@ -166,6 +179,7 @@ struct TimerPopover: View {
                 }
             }
         }
+        .environment(\.locale, englishLocale())
         .padding(quit == nil ? 20 : 16)
         .frame(width: quit == nil ? 380 : 340)
         .fixedSize(horizontal: false, vertical: true)

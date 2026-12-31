@@ -30,6 +30,20 @@ func runSelfChecks() {
     precondition(SleepSchedule(deadline: deadline, date: beforeMidnight, now: deadline).minutes == 0)
     print("PASS: remaining minutes round up and reach zero at expiry")
 
+    for (identifier, twelveHour) in [
+        ("en_US", true), ("en_US@hours=h23", false), ("de_DE", false), ("de_DE@hours=h12", true),
+        ("ar_EG", true), ("ja_JP", false), ("zh-Hant_TW", true)
+    ] {
+        let base = Locale(identifier: identifier)
+        let locale = englishLocale(base)
+        let time = clockTime(.now, locale: locale)
+        precondition(locale.region == base.region, "Lost the region of \(identifier)")
+        precondition(time.hasPrefix("Today at ") && time.utf8.contains { (48...57).contains($0) }, time)
+        precondition((time.hasSuffix("AM") || time.hasSuffix("PM")) == twelveHour, "\(identifier): \(time)")
+        precondition(shortDuration(90, locale: locale) == "1 hr, 30 min")
+    }
+    print("PASS: dates and durations stay English and keep the region and 12/24-hour setting")
+
     // A path keeps the test preferences out of ~/Library/Preferences.
     let suite = FileManager.default.temporaryDirectory.appendingPathComponent("bedtime.self-check.\(getpid())").path
     let defaults = UserDefaults(suiteName: suite)!
@@ -206,7 +220,7 @@ private func checkDockMenu(_ defaults: UserDefaults) {
         let menu = menu()
         menu.performActionForItem(at: menu.indexOfItem(withTitle: title))
     }
-    precondition(menu().items.map(\.title) == ["Sleep in"] + presetMinutes.map(shortDuration))
+    precondition(menu().items.map(\.title) == ["Sleep in"] + presetMinutes.map { shortDuration($0) })
     choose(shortDuration(60))
     precondition(session.schedule?.minutes == 60)
     precondition(menu().items.map(\.title) == [

@@ -270,7 +270,8 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(visibilityChanged),
                            name: NSWindow.didChangeOcclusionStateNotification, object: nil)
-        for name in [Notification.Name.NSCalendarDayChanged, .NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
+        for name in [Notification.Name.NSCalendarDayChanged, .NSSystemClockDidChange, .NSSystemTimeZoneDidChange,
+                     NSLocale.currentLocaleDidChangeNotification] {
             center.addObserver(self, selector: #selector(clockChanged), name: name, object: nil)
         }
         let workspace = NSWorkspace.shared.notificationCenter
