@@ -4,11 +4,14 @@ import OSLog
 import SwiftUI
 
 private let assertionType = "PreventUserIdleSystemSleep"
+let presetMinutes = [30, 60, 120, 240]
+let maximumMinutes = 1440
+let extensionMinutes = 15
 
 func customMinutes(_ input: String) -> Int? {
     let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
     guard text.utf8.allSatisfy({ (48...57).contains($0) }),
-          let minutes = Int(text), (1...1440).contains(minutes) else { return nil }
+          let minutes = Int(text), (1...maximumMinutes).contains(minutes) else { return nil }
     return minutes
 }
 
@@ -17,6 +20,20 @@ func remainingSeconds(until deadline: DispatchTime, now: DispatchTime = .now()) 
     let current = now.uptimeNanoseconds
     guard current < end else { return 0 }
     return Int((end - current - 1) / 1_000_000_000 + 1)
+}
+
+private func isHeld(_ assertion: IOPMAssertionID) -> Bool {
+    let properties = IOPMAssertionCopyProperties(assertion)?.takeRetainedValue() as NSDictionary?
+    return properties?[kIOPMAssertionLevelKey] as? Int == kIOPMAssertionLevelOn
+}
+
+private func checkPowerConnection() -> String? {
+    let connection = IOPMFindPowerManagement(mach_port_t(MACH_PORT_NULL))
+    guard connection != mach_port_t(MACH_PORT_NULL) else {
+        return "Couldn’t connect to macOS power management."
+    }
+    IOServiceClose(connection)
+    return nil
 }
 
 private func sleepNow() -> String? {
@@ -50,16 +67,41 @@ private func onMainRunLoop(_ work: @escaping @MainActor @Sendable () -> Void) {
 
 @MainActor
 final class Session: NSObject {
+    private static let receiptKey = "lastSleep"
     private let requestSleep: () -> String?
+    private let checkConnection: () -> String?
+    private let assertionIsHeld: (IOPMAssertionID) -> Bool
+    private let confirmationWindow: Duration
+    private let defaults: UserDefaults
     private var assertion = IOPMAssertionID(kIOPMNullAssertionID)
     private var activity: NSObjectProtocol?
     private var timer: DispatchSourceTimer?
+    private var unconfirmedRequest: ContinuousClock.Instant?
+    private var sleepDate: Date?
     private(set) var deadline: DispatchTime?
     private(set) var error: String?
     var onChange: (() -> Void)?
 
-    init(requestSleep: @escaping () -> String? = sleepNow) {
+    var schedule: SleepSchedule? {
+        guard let deadline, let sleepDate else { return nil }
+        return SleepSchedule(deadline: deadline, date: sleepDate)
+    }
+
+    /// When macOS last confirmed a sleep that Bedtime requested.
+    var lastSleep: Date? { defaults.object(forKey: Self.receiptKey) as? Date }
+
+    init(
+        requestSleep: @escaping () -> String? = sleepNow,
+        checkConnection: @escaping () -> String? = checkPowerConnection,
+        assertionIsHeld: @escaping (IOPMAssertionID) -> Bool = isHeld,
+        confirmationWindow: Duration = .seconds(15),
+        defaults: UserDefaults = .standard
+    ) {
         self.requestSleep = requestSleep
+        self.checkConnection = checkConnection
+        self.assertionIsHeld = assertionIsHeld
+        self.confirmationWindow = confirmationWindow
+        self.defaults = defaults
         super.init()
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(systemWillSleep(_:)), name: NSWorkspace.willSleepNotification, object: nil
@@ -67,48 +109,93 @@ final class Session: NSObject {
     }
 
     func start(for duration: DispatchTimeInterval) {
-        if timer == nil {
-            guard releaseAssertion() else { return }
+        arm(until: .now() + duration)
+    }
+
+    /// Wins over an expiry that hasn’t requested sleep yet; does nothing once the timer has ended.
+    func extend() {
+        guard let deadline, schedule?.canExtend == true else { return }
+        arm(until: deadline + .seconds(extensionMinutes * 60))
+    }
+
+    private func arm(until deadline: DispatchTime) {
+        unconfirmedRequest = nil
+        if assertion == kIOPMNullAssertionID {
             var id = IOPMAssertionID(kIOPMNullAssertionID)
             let result = IOPMAssertionCreateWithName(
                 assertionType as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
                 "Bedtime timer" as CFString, &id
             )
             guard result == kIOReturnSuccess else {
-                report("Couldn’t prevent idle system sleep (\(hex(result))).")
-                return
+                return failToArm("Couldn’t prevent idle system sleep (\(hex(result))).")
             }
             assertion = id
+        }
+        guard assertionIsHeld(assertion) else {
+            return failToArm("macOS isn’t holding Bedtime’s request to stay awake.")
+        }
+        if let failure = checkConnection() { return failToArm(failure) }
+        if activity == nil {
             activity = ProcessInfo.processInfo.beginActivity(
                 options: .userInitiatedAllowingIdleSystemSleep, reason: "Run the Bedtime timer"
             )
         }
 
         timer?.cancel()
-        let deadline = DispatchTime.now() + duration
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
         timer.schedule(deadline: deadline)
         // Service the deadline even while AppKit is tracking a menu or showing a modal.
         timer.setEventHandler { @Sendable [weak self, weak timer] in
             onMainRunLoop { [weak self, weak timer] in
                 guard let self, let timer, self.timer === timer else { return }
-                self.cancel()
-                if let failure = self.requestSleep() {
-                    self.report([self.error, failure].compactMap { $0 }.joined(separator: "\n"))
-                }
+                self.expire()
             }
         }
         self.deadline = deadline
         self.timer = timer
+        updateSleepDate()
         error = nil
         timer.resume()
         onChange?()
     }
 
+    private func failToArm(_ reason: String) {
+        cancel()
+        report("No timer is set. \(reason)")
+    }
+
+    private func expire() {
+        cancel()
+        let request = ContinuousClock.now
+        if let failure = requestSleep() {
+            report([error, failure].compactMap { $0 }.joined(separator: "\n"))
+            return
+        }
+        unconfirmedRequest = request
+        DispatchQueue.main.asyncAfter(deadline: .now() + confirmationWindow / .seconds(1)) { [weak self] in
+            guard let self, self.unconfirmedRequest == request else { return }
+            self.unconfirmedRequest = nil
+            self.report("macOS accepted the sleep request but didn’t start sleeping. Your Mac may still be awake.")
+        }
+    }
+
+    /// The deadline is monotonic, so its wall-clock time moves when the system clock is changed.
+    func updateSleepDate() {
+        guard let deadline else { return }
+        sleepDate = .now + max(0, Double(deadline.uptimeNanoseconds) - Double(DispatchTime.now().uptimeNanoseconds)) / 1e9
+    }
+
+    func dismissError() {
+        error = nil
+        onChange?()
+    }
+
     func cancel() {
+        unconfirmedRequest = nil
         timer?.cancel()
         timer = nil
         deadline = nil
+        sleepDate = nil
         if let activity {
             ProcessInfo.processInfo.endActivity(activity)
             self.activity = nil
@@ -116,11 +203,20 @@ final class Session: NSObject {
         if releaseAssertion() { onChange?() }
     }
 
+    private func willSleep() {
+        // ContinuousClock counts time asleep, so a notification delivered after waking is too late to match.
+        if let request = unconfirmedRequest,
+           ContinuousClock.now - request < confirmationWindow {
+            defaults.set(Date.now, forKey: Self.receiptKey)
+        }
+        cancel()
+    }
+
     @objc private nonisolated func systemWillSleep(_: Notification) {
         if Thread.isMainThread {
-            MainActor.assumeIsolated { cancel() }
+            MainActor.assumeIsolated { willSleep() }
         } else {
-            onMainRunLoop { [weak self] in self?.cancel() }
+            onMainRunLoop { [weak self] in self?.willSleep() }
         }
     }
 
@@ -144,14 +240,23 @@ final class Session: NSObject {
 
 @MainActor
 final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private let session = Session()
-    private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let session: Session
+    private lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private let popoverForm = DurationForm()
     private let windowForm = DurationForm()
     private var popoverHost: NSHostingController<TimerPopover>?
     private var windowHost: NSHostingController<TimerPopover>?
     private var mainWindow: NSWindow?
+    private let quitItem = NSMenuItem(title: "", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    private var displaysAsleep = false
+    private var announcedError: String?
+    private(set) var minuteTimer: Timer?
+
+    init(session: Session = Session()) {
+        self.session = session
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMainMenu()
@@ -162,6 +267,15 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
         status.button?.action = #selector(togglePopover)
         session.onChange = { [weak self] in self?.updatePresentation() }
         updatePresentation()
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(visibilityChanged),
+                           name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        for name in [Notification.Name.NSCalendarDayChanged, .NSSystemClockDidChange, .NSSystemTimeZoneDidChange] {
+            center.addObserver(self, selector: #selector(clockChanged), name: name, object: nil)
+        }
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(displaysDidSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(displaysDidWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
         showMainWindow()
     }
 
@@ -172,8 +286,106 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
         return false
     }
 
-    func windowDidBecomeKey(_ notification: Notification) {
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector?, tag: Int = 0) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.tag = tag
+            menu.addItem(item)
+        }
+        if let schedule = session.schedule {
+            add("Sleep scheduled: \(schedule.localTime)", nil)
+            add("Extend \(extensionMinutes) Minutes", schedule.canExtend ? #selector(extendFromDock) : nil)
+            add("Cancel Timer", #selector(cancelTimer))
+        } else {
+            add("Sleep in", nil)
+            for minutes in presetMinutes { add(shortDuration(minutes), #selector(startFromDock), tag: minutes) }
+        }
+        return menu
+    }
+
+    @objc private func startFromDock(_ item: NSMenuItem) {
+        startTimer(minutes: item.tag)
+        if session.error != nil { showMainWindow() }
+    }
+
+    @objc private func extendFromDock() {
+        extendTimer()
+        if session.error != nil { showMainWindow() }
+    }
+
+    private func startTimer(minutes: Int) {
+        session.start(for: .seconds(minutes * 60))
+        if let schedule = session.schedule { announce("Sleep scheduled for \(schedule.localTime).") }
+    }
+
+    private func extendTimer() {
+        let previous = session.deadline
+        session.extend()
+        if let schedule = session.schedule, session.deadline != previous {
+            announce("Timer extended. Sleep scheduled for \(schedule.localTime).")
+        }
+    }
+
+    @objc private func cancelTimer() {
+        guard session.deadline != nil else { return }
+        session.cancel()
+        if session.error == nil { announce("Timer canceled.") }
+    }
+
+    private func announce(_ message: String) {
+        var text = AttributedString(message)
+        text.accessibilitySpeechAnnouncementPriority = .high
+        AccessibilityNotification.Announcement(text).post()
+    }
+
+    private var isOnScreen: Bool {
+        !displaysAsleep && [mainWindow, popoverHost?.view.window].contains {
+            $0?.isVisible == true && $0?.occlusionState.contains(.visible) == true
+        }
+    }
+
+    @objc private func displaysDidSleep() {
+        displaysAsleep = true
+        visibilityChanged()
+    }
+
+    @objc private func displaysDidWake() {
+        displaysAsleep = false
+        visibilityChanged()
+    }
+
+    @objc private func visibilityChanged() {
+        if isOnScreen { refreshViews() } else { stopMinuteTimer() }
+    }
+
+    @objc private nonisolated func clockChanged() {
+        onMainRunLoop { [weak self] in
+            self?.session.updateSleepDate()
+            self?.updatePresentation()
+        }
+    }
+
+    private func stopMinuteTimer() {
+        minuteTimer?.invalidate()
+        minuteTimer = nil
+    }
+
+    /// Shows the current state, then waits for the displayed minute to change, only while someone can see it.
+    private func refreshViews() {
+        if popover.isShown { popoverHost?.rootView = timerView(inPopover: true) }
         windowHost?.rootView = timerView(inPopover: false)
+        stopMinuteTimer()
+        guard isOnScreen, let deadline = session.deadline else { return }
+        let seconds = remainingSeconds(until: deadline)
+        guard seconds > 0 else { return }
+        let timer = Timer(timeInterval: Double((seconds - 1) % 60) + 1, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshViews() }
+        }
+        timer.tolerance = 1
+        RunLoop.main.add(timer, forMode: .common)
+        minuteTimer = timer
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -196,6 +408,7 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         guard let window = mainWindow else { return }
         if !window.isVisible { windowForm.reset() }
+        refreshViews()
         if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
@@ -223,10 +436,13 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     private func timerView(inPopover: Bool) -> TimerPopover {
         TimerPopover(
-            schedule: session.deadline.map { SleepSchedule(deadline: $0) },
+            schedule: session.schedule,
             powerError: session.error,
-            start: { [weak self] minutes in self?.session.start(for: .seconds(minutes * 60)) },
-            cancel: { [weak self] in self?.session.cancel() },
+            lastSleep: session.lastSleep,
+            start: { [weak self] in self?.startTimer(minutes: $0) },
+            extend: { [weak self] in self?.extendTimer() },
+            cancel: { [weak self] in self?.cancelTimer() },
+            dismissError: { [weak self] in self?.session.dismissError() },
             quit: inPopover ? { NSApp.terminate(nil) } : nil,
             resize: { [weak self] in self?.resize($0, inPopover: inPopover) },
             form: inPopover ? popoverForm : windowForm
@@ -262,7 +478,7 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
             item("About Bedtime", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), .separator(),
             item("Hide Bedtime", #selector(NSApplication.hide(_:)), "h"), hideOthers,
             item("Show All", #selector(NSApplication.unhideAllApplications(_:))), .separator(),
-            item("Quit Bedtime", #selector(NSApplication.terminate(_:)), "q")
+            quitItem
         ])
         _ = addMenu("Edit", [
             item("Undo", NSSelectorFromString("undo:"), "z"),
@@ -286,9 +502,9 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
         if session.error != nil {
             symbol = "exclamationmark.triangle"
             label = "Bedtime: timer error"
-        } else if session.deadline != nil {
+        } else if let schedule = session.schedule {
             symbol = "moon.fill"
-            label = "Bedtime: sleep scheduled"
+            label = "Bedtime: sleep scheduled for \(schedule.localTime)"
         } else {
             symbol = "moon"
             label = "Bedtime: no timer set"
@@ -298,8 +514,10 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
         status.button?.image = image
         status.button?.toolTip = label
         status.button?.setAccessibilityLabel(label)
-        if popover.isShown { popoverHost?.rootView = timerView(inPopover: true) }
-        windowHost?.rootView = timerView(inPopover: false)
+        quitItem.title = quitTitle(armed: session.deadline != nil)
+        if let error = session.error, error != announcedError { announce("Timer error. \(error)") }
+        announcedError = session.error
+        refreshViews()
     }
 }
 

@@ -6,11 +6,11 @@ macOS to put the Mac to sleep.
 
 ## Screenshots
 
-| Choose a duration in the main window · Light | Review or cancel from the menu bar · Dark |
+| Choose a duration and see your last sleep · Light | Extend or cancel from the menu bar · Dark |
 | :---: | :---: |
-| [<img src="docs/screenshots/bedtime-idle-light.png" width="404" alt="Bedtime’s main window showing 30-minute, 1-hour, 2-hour, and 4-hour presets and a Custom button.">](docs/screenshots/bedtime-idle-light.png) | [<img src="docs/screenshots/bedtime-active-dark.png" width="364" alt="Active Bedtime popover showing sleep scheduled for 11:30 PM, about 30 minutes remaining, and a Cancel Timer button.">](docs/screenshots/bedtime-active-dark.png) |
+| [<img src="docs/screenshots/bedtime-idle-light.png" width="404" alt="Bedtime’s main window showing 30-minute, 1-hour, 2-hour, and 4-hour presets, a Custom button, and a navy ticket reading Last sleep, Today at 2:01 AM.">](docs/screenshots/bedtime-idle-light.png) | [<img src="docs/screenshots/bedtime-active-dark.png" width="364" alt="Active Bedtime popover showing sleep scheduled for 11:30 PM, about 30 minutes remaining, with Cancel Timer and +15 min buttons.">](docs/screenshots/bedtime-active-dark.png) |
 
-Rendered offscreen from Bedtime’s native UI. The scheduled time is an example.
+Rendered offscreen from Bedtime’s native UI. The times are examples.
 
 ## Install from a disk image
 
@@ -20,8 +20,8 @@ To install from a `Bedtime-<version>.dmg`, open the image, drag **Bedtime** onto
 the icon in the Dock after quitting, Control-click it and choose **Options →
 Keep in Dock**.
 
-There is no public release download yet. The DMG is ad-hoc signed and
-unnotarized. Gatekeeper may block the first launch of a downloaded copy marked
+Published disk images are on the [Releases page](https://github.com/developer-az/bedtime-for-mac/releases).
+The DMG is ad-hoc signed and unnotarized. Gatekeeper may block the first launch of a downloaded copy marked
 as quarantined; a build you make locally does not need this step.
 
 If macOS can’t verify the downloaded app and you trust the copy, first try
@@ -42,19 +42,32 @@ open Bedtime.app
 
 The build contains both `arm64` and `x86_64` and is ad-hoc signed by default.
 
-Bedtime opens its main window when launched. Closing or minimizing it leaves
-the timer running; click the Dock icon to bring it back. Click the moon in the
-menu bar for quick access to the same timer.
+Bedtime opens its main window when launched. Click the moon in the menu bar for
+the same timer, or Control-click the Dock icon to start, extend, or cancel it.
 
 Choose 30 minutes, 1 hour, 2 hours, or 4 hours, or choose **Custom…** to enter
-1–1440 whole minutes. Bedtime shows the scheduled local time and a remaining-time
-snapshot. Choose **Cancel Timer** to stop or set a new duration to replace it.
+1–1440 whole minutes. Before it says sleep is scheduled, Bedtime checks that
+macOS is holding its keep-awake request and that it can reach power management.
+If either check fails, it says why and sets no timer. These checks can’t
+guarantee that macOS will accept the sleep request later.
 
-While a timer runs, Bedtime prevents idle system sleep. Your display,
-screensaver, and lock settings work as usual. Cancel Timer, Quit, or a system
-sleep such as closing the lid ends the timer. At zero, Bedtime asks macOS for
-normal system sleep. If macOS returns an error, Bedtime marks its menu-bar item
-with a warning and shows the details in the popover.
+While a timer runs:
+
+- **+15 min** moves sleep 15 minutes later, as often as you like. It’s
+  unavailable when the result would be more than 24 hours away.
+- Choose a new duration to replace the timer, or **Cancel Timer** to stop it.
+- The timer keeps running if you close the window, lock the Mac, or turn off the
+  display. Bedtime prevents only idle system sleep.
+- Quitting Bedtime or any system sleep, such as closing the lid, ends the timer.
+
+At zero, Bedtime asks macOS for normal system sleep. When macOS confirms that
+sleep is starting, Bedtime keeps a small receipt, such as **Last sleep: Today at
+2:01 AM**, and shows it the next time no timer is set. It keeps only the latest
+one, on your Mac. Sleep you start yourself doesn’t leave a receipt.
+
+If macOS refuses the request, or accepts it but doesn’t start sleeping within 15
+seconds, Bedtime marks its menu-bar item with a warning. The details stay in the
+window and popover until you dismiss them or set a new timer.
 
 ## Package a DMG
 
@@ -72,9 +85,9 @@ credentials, use the local build above.
 ## Self-check
 
 Run the safe self-check with `./Bedtime.app/Contents/MacOS/Bedtime --self-check`.
-It creates and releases a real idle sleep assertion for less than a second
-under normal conditions and substitutes a fake sleep request. It does not
-exercise physical sleep, display sleep, or lock.
+It takes a few seconds, creates and releases real idle sleep assertions, and
+substitutes fake sleep requests and notifications. It keeps its test receipt
+apart from yours and does not exercise physical sleep, display sleep, or lock.
 
 ## License
 
