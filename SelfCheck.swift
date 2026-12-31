@@ -3,6 +3,7 @@ import IOKit.pwr_mgt
 
 @MainActor
 func runSelfChecks() {
+    NSApplication.shared.setActivationPolicy(.prohibited)
     precondition(customMinutes(" \t30\n") == 30)
     precondition(customMinutes("1") == 1 && customMinutes("1440") == 1440)
     for input in ["", "0", "1441", "-1", "+1", "1.5", "1 2", "９", "99999999999999999999"] {
@@ -90,6 +91,7 @@ func runSelfChecks() {
     checkExtend(defaults)
     checkReceipt(defaults, suite: suite)
     checkDockMenu(defaults)
+    checkUpdates(defaults)
 
     let connection = IOPMFindPowerManagement(mach_port_t(MACH_PORT_NULL))
     precondition(connection != mach_port_t(MACH_PORT_NULL), "Could not open IOKit power-management connection")
@@ -252,7 +254,7 @@ private func postWillSleep() {
 }
 
 @MainActor
-private func spin(_ seconds: TimeInterval) {
+func spin(_ seconds: TimeInterval) {
     RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
 }
 

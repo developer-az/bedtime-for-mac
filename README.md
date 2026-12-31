@@ -70,6 +70,33 @@ If macOS refuses the request, or accepts it but doesn’t start sleeping within 
 seconds, Bedtime marks its menu-bar item with a warning. The details stay in the
 window and popover until you dismiss them or set a new timer.
 
+## Updates
+
+Bedtime 1.3.0 and later update themselves. Earlier versions need one manual
+download from the Releases page.
+
+- **When it checks:** when you launch it, open its window or menu-bar popover, or
+  the display wakes, about once a day at most. There is no repeating timer, so
+  if none of those happen, it doesn’t check.
+- **When it installs:** ten seconds after no timer, sleep request, error, window,
+  or popover is left, or when you quit. A minimized or hidden window counts as
+  open. Bedtime then restarts in the menu bar without opening its window.
+- **What it contacts:** only this repository’s releases on `github.com`, which
+  sends downloads through GitHub’s file host. Requests say “Bedtime” and carry no
+  identifiers, version, or cookies. GitHub sees your IP address, as any site does.
+- **What it trusts:** only a release signed with this project’s update key. It
+  also checks the download’s hash, version, bundle ID, macOS requirement,
+  architectures, and code signature, and refuses older versions.
+
+To turn this off, click the Bedtime window or the moon in the menu bar, then
+uncheck **Bedtime → Update Automatically**. **Check for Updates…** in the same menu
+still works. If Bedtime can’t replace its own copy, such as when it runs from the
+disk image, it shows a **Download…** link instead.
+
+If a new version doesn’t start, Bedtime puts the previous one back. If even that
+fails, it keeps the previous one in `~/Library/Application Support/Bedtime`,
+unless an earlier one is already there.
+
 ## Package a DMG
 
 Run `bash package.sh` to build `dist/Bedtime-<version>.dmg` and print its SHA-256
@@ -83,12 +110,39 @@ to the stored profile, then run `bash package.sh`. This enables hardened-runtime
 signing for the app and notarizes and staples the app and DMG. Without those
 credentials, use the local build above.
 
+## Release an update
+
+Installed copies accept only updates signed with the project’s Ed25519 key. The
+private key is in the maintainer’s login Keychain as **Bedtime update signing
+key**; its public half is in `Updater.swift`.
+
+Nothing may read the key silently, so signing shows one Keychain prompt. Enter the
+login password and choose **Allow**, not **Always Allow**, which would let any
+Swift script use the key from then on.
+
+1. Raise `CFBundleShortVersionString` and `CFBundleVersion` in `Info.plist`.
+2. Run `bash package.sh` and answer the prompt with **Allow**. With the key, it
+   also writes `dist/Bedtime-<version>.aar` and `dist/Bedtime-update.txt`.
+3. Publish a release tagged `v<version>`, marked as latest, with all three files
+   attached. Attach them before publishing: copies that check in between find no
+   update and try again the next day.
+
+Back up the key: in Keychain Access, open **Bedtime update signing key**, select
+**Show password**, and save the text in a password manager. To restore it, add a
+password item with that name, the account `io.github.developer-az.bedtime`, and
+the saved text. If the key is lost, installed copies can’t accept another update,
+and everyone must download a build with a new key by hand. If it leaks, replace
+it the same way. A fork needs its own URLs in `Updater.swift` and its own key:
+`xcrun swift -suppress-warnings sign-update.swift create-key`.
+
 ## Self-check
 
 Run the safe self-check with `./Bedtime.app/Contents/MacOS/Bedtime --self-check`.
 It takes a few seconds, creates and releases real idle sleep assertions, and
-substitutes fake sleep requests and notifications. It keeps its test receipt
-apart from yours and does not exercise physical sleep, display sleep, or lock.
+substitutes fake sleep requests and notifications. Update checks use throwaway
+keys and temporary copies of the app, without the network. It keeps its test
+receipt apart from yours and does not exercise physical sleep, display sleep, or
+lock.
 
 ## License
 
