@@ -1,6 +1,7 @@
-// Release signing for Bedtime updates. The private key stays in the login Keychain.
-//   xcrun swift sign-update.swift create-key
-//   xcrun swift sign-update.swift sign <Info.plist> <Bedtime-x.y.z.aar> <Bedtime-update.txt>
+// Release signing for Bedtime updates. The private key stays in the login Keychain, and no app may
+// read it silently: signing shows one Keychain prompt. Answer Allow, not Always Allow.
+//   xcrun swift -suppress-warnings sign-update.swift create-key
+//   xcrun swift -suppress-warnings sign-update.swift sign <Info.plist> <Bedtime-x.y.z.aar> <Bedtime-update.txt>
 import CryptoKit
 import Foundation
 import Security
@@ -29,12 +30,18 @@ func readKey() -> Curve25519.Signing.PrivateKey? {
 let arguments = Array(CommandLine.arguments.dropFirst())
 switch arguments.first {
 case "create-key" where arguments.count == 1:
-    guard readKey() == nil else { fail("An update signing key already exists. Nothing changed.") }
+    // An empty list trusts no app, not even this one. Leaving it out would trust every Swift script.
+    var access: SecAccess?
+    guard SecAccessCreate("Bedtime update signing key" as CFString, [] as CFArray, &access) == errSecSuccess, let access else {
+        fail("Couldn’t restrict access to the key. Nothing changed.")
+    }
     let key = Curve25519.Signing.PrivateKey()
     // Base64, so Keychain Access can show it for a backup.
     let status = SecItemAdd(item.merging([
-        kSecAttrLabel: "Bedtime update signing key", kSecValueData: key.rawRepresentation.base64EncodedData()
+        kSecAttrLabel: "Bedtime update signing key", kSecValueData: key.rawRepresentation.base64EncodedData(),
+        kSecAttrAccess: access
     ]) { $1 } as CFDictionary, nil)
+    guard status != errSecDuplicateItem else { fail("An update signing key already exists. Nothing changed.") }
     guard status == errSecSuccess else { fail("Couldn’t save the key (\(status)).") }
     print("Public key: \(key.publicKey.rawRepresentation.base64EncodedString())")
 case "sign" where arguments.count == 4:

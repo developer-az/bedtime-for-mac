@@ -3,6 +3,7 @@ import IOKit.pwr_mgt
 
 @MainActor
 func runSelfChecks() {
+    NSApplication.shared.setActivationPolicy(.prohibited)
     precondition(customMinutes(" \t30\n") == 30)
     precondition(customMinutes("1") == 1 && customMinutes("1440") == 1440)
     for input in ["", "0", "1441", "-1", "+1", "1.5", "1 2", "９", "99999999999999999999"] {

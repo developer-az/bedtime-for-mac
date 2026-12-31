@@ -29,7 +29,8 @@ mkdir "$update"
 ditto "$app" "$update/Bedtime.app"
 aa archive -d "$update" -o "$work/Bedtime-$version.aar" -a lzfse -exclude-field uid,gid,xat,acl,flg,btm,ctm
 signed=0
-xcrun swift sign-update.swift sign Info.plist "$work/Bedtime-$version.aar" "$work/Bedtime-update.txt" || signed=$?
+echo 'If macOS asks to use the Bedtime update signing key, choose Allow, not Always Allow.'
+xcrun swift -suppress-warnings sign-update.swift sign Info.plist "$work/Bedtime-$version.aar" "$work/Bedtime-update.txt" || signed=$?
 if [[ "$signed" != 0 && "$signed" != 3 ]]; then exit "$signed"; fi
 
 dmg="$work/Bedtime-$version.dmg"

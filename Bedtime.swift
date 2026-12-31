@@ -246,7 +246,7 @@ final class Session: NSObject {
 }
 
 @MainActor
-final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
+final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, NSMenuItemValidation {
     private let session: Session
     private let updater: Updater
     private lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -271,6 +271,7 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMainMenu()
         popover.behavior = .transient
+        popover.delegate = self
         status.button?.title = "Bedtime"
         status.button?.imagePosition = .imageLeading
         status.button?.target = self
@@ -378,6 +379,15 @@ final class BedtimeController: NSObject, NSApplicationDelegate, NSWindowDelegate
         session.isIdle && !displaysAsleep && !NSApp.isHidden && !popover.isShown && !NSApp.windows.contains {
             $0.styleMask.contains(.titled) && ($0.isVisible || $0.isMiniaturized)
         }
+    }
+
+    // Closing something that wasn’t visible, such as on a locked screen, changes no occlusion state.
+    func windowWillClose(_ notification: Notification) { restartAfterClosing() }
+
+    func popoverDidClose(_ notification: Notification) { restartAfterClosing() }
+
+    private func restartAfterClosing() {
+        onMainRunLoop { [weak self] in self?.updater.restartWhenIdle() }
     }
 
     @objc private func checkForUpdates() { updater.checkNow() }

@@ -11,7 +11,7 @@ private let releasesPage = URL(string: "https://github.com/developer-az/bedtime-
 
 enum UpdateFailure: Error, Equatable {
     case badSignature, malformed, wrongApp, wrongVersion, tooLarge, wrongSize, wrongHash
-    case damagedCode, missingArchitecture, unsupportedSystem(String), server(Int), swapFailed(Int32)
+    case unpackFailed, installedAppUnreadable, damagedCode, missingArchitecture, unsupportedSystem(String), server(Int), swapFailed(Int32)
 }
 
 /// Exactly three numbers, so 1.10 is newer than 1.9 and 1.3 equals 1.3.0.
@@ -49,7 +49,7 @@ struct UpdateChannel: Sendable {
     static let maximumSize = 50_000_000
     static let production = UpdateChannel(
         app: "io.github.developer-az.bedtime",
-        publicKey: "scX5MPmNECBm+xHecrZSpL6C1NDAGV2LEw9JVTEZ/ns=",
+        publicKey: "VvTP+yk/hU/WZ42g9a9TI/t7GP+eJE4ene9IAlz4SNQ=",
         manifest: URL(string: "https://github.com/developer-az/bedtime-for-mac/releases/latest/download/Bedtime-update.txt")!,
         downloads: URL(string: "https://github.com/developer-az/bedtime-for-mac/releases/download")!
     )
@@ -102,7 +102,7 @@ func unpackUpdate(_ data: Data, _ release: Release, into directory: URL) throws 
     do {
         _ = try ArchiveStream.process(readingFrom: entries, writingTo: output)
         try output.close()
-    } catch { throw UpdateFailure.malformed }
+    } catch { throw UpdateFailure.unpackFailed } // The hash matched, so suspect this Mac’s disk, not the download.
     let app = directory.appendingPathComponent("Bedtime.app")
     try checkApp(app, release)
     return app
@@ -135,6 +135,13 @@ func checkApp(_ app: URL, _ release: Release) throws {
           SecRequirementCreateWithString("identifier \"\(release.app)\"" as CFString, [], &requirement) == errSecSuccess,
           SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess
     else { throw UpdateFailure.damagedCode }
+}
+
+func installedVersion(_ app: URL) throws -> String {
+    guard let version = installedInfo(app)?["CFBundleShortVersionString"] as? String, versionNumbers(version) != nil else {
+        throw UpdateFailure.installedAppUnreadable
+    }
+    return version
 }
 
 /// Atomically exchanges two bundles on one volume. Running it again undoes it.
@@ -178,6 +185,7 @@ final class Updater {
     private let bundle: URL
     private let defaults: UserDefaults
     private let settleTime: TimeInterval
+    private let rescue: URL
     private let launch: @MainActor (URL) async -> NSRunningApplication?
     private var task: Task<Void, Never>?
     private var settleTimer: Timer?
@@ -192,12 +200,14 @@ final class Updater {
         bundle: URL = Bundle.main.bundleURL,
         defaults: UserDefaults = .standard,
         settleTime: TimeInterval = 10,
+        rescue: URL = .applicationSupportDirectory.appendingPathComponent("Bedtime"),
         launch: @escaping @MainActor (URL) async -> NSRunningApplication? = launchUpdatedApp
     ) {
         self.channel = channel
         self.bundle = bundle
         self.defaults = defaults
         self.settleTime = settleTime
+        self.rescue = rescue
         self.launch = launch
     }
 
@@ -261,8 +271,7 @@ final class Updater {
         defer { network.invalidateAndCancel() }
 
         let release = try channel.release(from: await fetch(channel.manifest, limit: 4096, from: network))
-        guard let installed = installedInfo(bundle)?["CFBundleShortVersionString"] as? String,
-              isVersion(release.version, newerThan: installed) else { return .current }
+        guard isVersion(release.version, newerThan: try installedVersion(bundle)) else { return .current }
         guard systemSupports(release.minimumSystem) else { throw UpdateFailure.unsupportedSystem(release.minimumSystem) }
         if staged?.release == release { return .ready(release.version) }
         let failedBefore = trigger == .automatic && defaults.string(forKey: Self.failedKey) == release.version
@@ -331,9 +340,10 @@ final class Updater {
     func restart() async {
         guard canRestart(), let update = swapIn() else { return }
         guard let new = await launch(bundle) else {
-            do { try exchange(update.app, bundle) } catch {
-                Logger(subsystem: "local.bedtime", category: "Update").error("Couldn’t restore the previous version: \(error, privacy: .public)")
-            }
+            do {
+                try exchange(update.app, bundle)
+                remove(update.app)
+            } catch { keepPrevious(update.app) }
             fail(update)
             return
         }
@@ -353,17 +363,23 @@ final class Updater {
         guard let update = staged else { return nil }
         staged = nil
         status = .none
-        // Another copy may have updated this bundle already.
-        guard let installed = installedInfo(bundle)?["CFBundleShortVersionString"] as? String,
-              isVersion(update.release.version, newerThan: installed) else {
+        do {
+            // Another copy may have updated this bundle already.
+            guard isVersion(update.release.version, newerThan: try installedVersion(bundle)) else {
+                remove(update.app)
+                return nil
+            }
+            try checkApp(update.app, update.release)
+        } catch {
+            // It passed when it was staged, so macOS probably cleaned the temporary folder. Fetch it again.
+            log("Discarded a damaged staged update: \(error)")
             remove(update.app)
+            defaults.removeObject(forKey: Self.lastCheckKey)
             return nil
         }
-        do {
-            try checkApp(update.app, update.release)
-            try exchange(update.app, bundle)
-        } catch {
-            Logger(subsystem: "local.bedtime", category: "Update").error("Update not installed: \(error, privacy: .public)")
+        do { try exchange(update.app, bundle) } catch {
+            log("Update not installed: \(error)")
+            remove(update.app)
             fail(update)
             return nil
         }
@@ -372,9 +388,29 @@ final class Updater {
 
     /// Don’t retry a version that failed here every day; offer the download page instead.
     private func fail(_ update: (app: URL, release: Release)) {
-        remove(update.app)
         defaults.set(update.release.version, forKey: Self.failedKey)
         status = .manual(update.release.version)
+    }
+
+    /// The previous version couldn’t be swapped back, and it may be the only one that works.
+    private func keepPrevious(_ app: URL) {
+        let files = FileManager.default
+        var home = bundle
+        if files.fileExists(atPath: bundle.path) {
+            // Out of the temporary folder, which macOS cleans.
+            home = rescue.appendingPathComponent("Bedtime.app")
+            try? files.createDirectory(at: rescue, withIntermediateDirectories: true)
+            try? files.removeItem(at: home)
+        }
+        do {
+            try files.moveItem(at: app, to: home)
+            remove(app)
+            log("The previous version is at \(home.path)")
+        } catch { log("The previous version is still at \(app.path): \(error)") }
+    }
+
+    private func log(_ message: String) {
+        Logger(subsystem: "local.bedtime", category: "Update").error("\(message, privacy: .public)")
     }
 
     private func discard() {
@@ -411,6 +447,10 @@ final class Updater {
             show("The latest Bedtime needs macOS \(minimum) or later.", "This version keeps working.")
         case is URLError, UpdateFailure.server:
             show("Couldn’t check for updates.", "Check your internet connection or try again later.")
+        case UpdateFailure.installedAppUnreadable:
+            show("Bedtime can’t find its own copy.", "It may have been moved or renamed. Quit and reopen Bedtime, then check again.")
+        case is CocoaError, UpdateFailure.unpackFailed:
+            show("The update couldn’t be saved.", "Check that your Mac has free space, then try again. This version keeps working.")
         default:
             show("The update couldn’t be verified.", "Nothing was installed. This version keeps working.")
         }

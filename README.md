@@ -93,6 +93,9 @@ uncheck **Bedtime → Update Automatically**. **Check for Updates…** in the sa
 still works. If Bedtime can’t replace its own copy, such as when it runs from the
 disk image, it shows a **Download…** link instead.
 
+If a new version doesn’t start, Bedtime puts the previous one back. If even that
+fails, it keeps the previous one in `~/Library/Application Support/Bedtime`.
+
 ## Package a DMG
 
 Run `bash package.sh` to build `dist/Bedtime-<version>.dmg` and print its SHA-256
@@ -112,9 +115,13 @@ Installed copies accept only updates signed with the project’s Ed25519 key. Th
 private key is in the maintainer’s login Keychain as **Bedtime update signing
 key**; its public half is in `Updater.swift`.
 
+Nothing may read the key silently, so signing shows one Keychain prompt. Enter the
+login password and choose **Allow**, not **Always Allow**, which would let any
+Swift script use the key from then on.
+
 1. Raise `CFBundleShortVersionString` and `CFBundleVersion` in `Info.plist`.
-2. Run `bash package.sh`. With the key available, it also writes
-   `dist/Bedtime-<version>.aar` and `dist/Bedtime-update.txt`.
+2. Run `bash package.sh` and answer the prompt with **Allow**. With the key, it
+   also writes `dist/Bedtime-<version>.aar` and `dist/Bedtime-update.txt`.
 3. Publish a release tagged `v<version>`, marked as latest, with all three files
    attached. Attach them before publishing: copies that check in between find no
    update and try again the next day.
@@ -124,8 +131,8 @@ Back up the key: in Keychain Access, open **Bedtime update signing key**, select
 password item with that name, the account `io.github.developer-az.bedtime`, and
 the saved text. If the key is lost, installed copies can’t accept another update,
 and everyone must download a build with a new key by hand. If it leaks, replace
-it the same way. A fork needs its own key, from
-`xcrun swift sign-update.swift create-key`, and its own URLs in `Updater.swift`.
+it the same way. A fork needs its own URLs in `Updater.swift` and its own key:
+`xcrun swift -suppress-warnings sign-update.swift create-key`.
 
 ## Self-check
 

@@ -94,7 +94,7 @@ func checkUpdates(_ defaults: UserDefaults) {
     expect(.wrongSize) { _ = try unpackUpdate(archive.dropLast(), packed, into: untouched) }
     precondition(try! files.contentsOfDirectory(atPath: untouched.path).isEmpty, "Wrote an unverified download")
     let junk = Data("signed, but not an archive".utf8)
-    expect(.malformed) { _ = try unpackUpdate(junk, describe(junk), into: folder()) }
+    expect(.unpackFailed) { _ = try unpackUpdate(junk, describe(junk), into: folder()) }
     print("PASS: a changed or truncated download is refused before anything is written")
 
     expect(.wrongVersion) { try checkApp(appCopy(["CFBundleShortVersionString": "8.0.0"]), packed) }
@@ -111,8 +111,10 @@ func checkUpdates(_ defaults: UserDefaults) {
 
     func version(_ app: URL) -> String { installedInfo(app)!["CFBundleShortVersionString"] as! String }
     func updater(_ installed: URL, launch: @escaping @MainActor (URL) async -> NSRunningApplication?) -> Updater {
-        Updater(channel: channel, bundle: installed, defaults: defaults, settleTime: 0, launch: launch)
+        Updater(channel: channel, bundle: installed, defaults: defaults, settleTime: 0, rescue: root.appendingPathComponent("rescue"),
+                launch: launch)
     }
+    func failedVersion() -> String? { defaults.string(forKey: "failedUpdate") }
     var installed = appCopy(["CFBundleShortVersionString": "8.0.0"])
     var launches = 0
     let rollback = updater(installed) { app in
@@ -137,13 +139,52 @@ func checkUpdates(_ defaults: UserDefaults) {
     precondition(launches == 1 && version(installed) == "8.0.0", "Didn’t roll back")
     precondition(rollback.status == .manual("9.0.0") && !files.fileExists(atPath: staged.path))
     precondition((try? checkApp(installed, describe(Data([1]), version: "8.0.0"))) != nil, "Rollback damaged the app")
+    precondition(failedVersion() == "9.0.0")
+    defaults.removeObject(forKey: "failedUpdate")
+
+    // Rolling back can fail too: the installed copy is moved away, or its folder becomes read-only.
+    let moved = folder()
+    var stranded = appCopy(["CFBundleShortVersionString": "8.0.0"])
+    let movedAway = updater(stranded) { app in
+        try! files.moveItem(at: app, to: moved.appendingPathComponent("Bedtime.app"))
+        return nil
+    }
+    movedAway.canRestart = { true }
+    movedAway.stage(appCopy(), packed)
+    spin(0.3)
+    precondition(version(stranded) == "8.0.0" && movedAway.status == .manual("9.0.0"), "Lost the previous version")
+    stranded = appCopy(["CFBundleShortVersionString": "8.0.0"])
+    let parent = stranded.deletingLastPathComponent().path
+    let locked = updater(stranded) { _ in
+        try! files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: parent)
+        return nil
+    }
+    locked.canRestart = { true }
+    locked.stage(appCopy(), packed)
+    spin(0.3)
+    try! files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent)
+    let rescued = root.appendingPathComponent("rescue/Bedtime.app")
+    precondition(version(stranded) == "9.0.0" && locked.status == .manual("9.0.0"))
+    precondition((try? checkApp(rescued, describe(Data([1]), version: "8.0.0"))) != nil, "Lost the previous version")
+    precondition(failedVersion() == "9.0.0")
+    defaults.removeObject(forKey: "failedUpdate")
+    print("PASS: when rolling back fails too, the previous version is put back or kept outside the temporary folder")
 
     staged = appCopy()
     try! Data("x".utf8).write(to: staged.appendingPathComponent("Contents/Info.plist"))
     let damaged = updater(installed) { _ in preconditionFailure("Launched a damaged update") }
     damaged.stage(staged, packed)
+    defaults.set(Date.now, forKey: "lastUpdateCheck")
     damaged.installOnQuit(allowed: true)
     precondition(version(installed) == "8.0.0")
+    damaged.canRestart = { true }
+    staged = appCopy()
+    damaged.stage(staged, packed)
+    try! files.removeItem(at: staged.deletingLastPathComponent())
+    spin(0.1)
+    precondition(version(installed) == "8.0.0" && damaged.status == .none)
+    precondition(failedVersion() == nil && damaged.isDue, "A cleaned-up update wasn’t set to download again")
+    expect(.installedAppUnreadable) { _ = try installedVersion(staged) }
 
     let quitting = updater(installed) { _ in preconditionFailure("Launched while quitting") }
     quitting.stage(appCopy(), packed)
@@ -158,6 +199,27 @@ func checkUpdates(_ defaults: UserDefaults) {
     raced.installOnQuit(allowed: true)
     precondition(version(installed) == "9.5.0", "Replaced a newer copy")
     print("PASS: updates wait, recheck, exchange in place, roll back, and never replace a newer copy")
+
+    var closes = 0
+    installed = appCopy(["CFBundleShortVersionString": "8.0.0"])
+    let closing = updater(installed) { _ in
+        closes += 1
+        return nil
+    }
+    let session = Session(requestSleep: { preconditionFailure("Update check requested sleep") }, defaults: defaults)
+    let controller = BedtimeController(session: session, updater: closing)
+    for close in [controller.windowWillClose, controller.popoverDidClose] {
+        session.start(for: .seconds(60))
+        closing.stage(appCopy(), packed)
+        session.cancel()
+        spin(0.1)
+        let before = closes
+        close(Notification(name: .init("closed")))
+        spin(0.3)
+        precondition(closes == before + 1, "Closing didn’t restart the wait")
+    }
+    defaults.removeObject(forKey: "lastUpdateCheck")
+    print("PASS: a damaged staged update is fetched again, a missing app is an error, and closing restarts the wait")
 
     checkQuiet(defaults)
 
